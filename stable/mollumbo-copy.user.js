@@ -1438,7 +1438,7 @@ ${a.slice(0,4e3)}`,1e4),console.error(o);}}function Ze(n){const t=Fe().articleLi
     window.__crackFeedOldMd = 'mollumbo-5.5';
 
     const MARK = 'data-crack-oldmd';
-    const LABEL = '구버전으로 쓰기';
+    const LABEL = '구버전';
 
     const editorOf = form => {
       const pm = form.querySelector('.ProseMirror');
@@ -1551,192 +1551,214 @@ ${a.slice(0,4e3)}`,1e4),console.error(o);}}function Ze(n){const t=Fe().articleLi
       ta.focus();
     }
 
+    const mollumboModes = new WeakMap();
+
     function openMollumboBox(form) {
+      const active = mollumboModes.get(form);
+      if (active) { editorOf(form)?.commands.focus(); return; }
       if (form.querySelector('[' + MARK + '="box"]')) return;
-      const nativeEditor = editorOf(form);
-      if (!nativeEditor || typeof nativeEditor.getJSON !== 'function' || !nativeEditor.options?.extensions) {
+      const editor = editorOf(form);
+      if (!editor || typeof editor.getJSON !== 'function') {
         alert('본문 편집기가 준비되지 않았어요. 잠깐 뒤에 다시 눌러 주세요.');
         return;
       }
-      const oldPosition = form.style.position;
-      if (getComputedStyle(form).position === 'static') form.style.position = 'relative';
-      const box = document.createElement('div');
-      box.setAttribute(MARK, 'box');
-      box.setAttribute('data-mollumbo-feed-editor', 'true');
-      box.style.cssText = 'position:absolute;inset:0;z-index:60;display:flex;flex-direction:column;gap:10px;padding:12px 16px 16px;box-sizing:border-box;background:' + bgOf(form) + ';color:' + getComputedStyle(nativeEditor.view.dom).color + ';';
-      box.innerHTML = '<style>[data-mollumbo-feed-editor] .ProseMirror{min-height:180px;outline:none;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.6;font-family:inherit}[data-mollumbo-feed-editor] .ProseMirror p{margin:0 0 12px}[data-mollumbo-feed-editor] .ProseMirror img:not(.ProseMirror-separator){display:block;max-width:100%;height:auto;margin:8px 0}[data-mollumbo-feed-editor] button:disabled{opacity:.45;cursor:wait!important}</style>' +
-        '<div style="font-size:15px;font-weight:700">몰름보버전으로 쓰기</div>' +
-        '<div data-tools style="display:flex;flex-wrap:wrap;gap:6px"></div>' +
-        '<div data-content style="flex:1;min-height:0;overflow-y:auto;border:1px solid rgba(128,128,128,.45);border-radius:8px;padding:12px"></div>' +
-        '<div data-status role="status" aria-live="polite" style="min-height:18px;font-size:12px;opacity:.75"></div>' +
-        '<div data-actions style="display:flex;justify-content:flex-end;gap:8px"></div>';
-      const content = box.querySelector('[data-content]');
-      const tools = box.querySelector('[data-tools]');
-      const status = box.querySelector('[data-status]');
-      const actions = box.querySelector('[data-actions]');
-      let composer;
-      let closed = false;
-      let busy = false;
-      const controller = new window.AbortController();
-      const observer = new MutationObserver(() => { if (!box.isConnected) close(); });
-      const makeButton = (label, parent = tools) => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = label;
-        button.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;padding:6px 12px;border:1px solid rgba(128,128,128,.35);border-radius:8px;background:rgba(128,128,128,.12);color:inherit;cursor:pointer;font-size:13px;line-height:1.4';
-        // 도구를 눌러도 본문의 선택 위치가 사라지지 않도록 한다.
-        button.addEventListener('mousedown', event => event.preventDefault());
-        parent.appendChild(button);
-        return button;
+      const modeButton = form.querySelector('[data-mollumbo-feed-button]');
+      const imageButton = () => form.querySelector('button[aria-label^="이미지 "]');
+      const nativeProps = element => {
+        const key = Object.keys(element ?? {}).find(key => key.startsWith('__reactProps'));
+        return key ? element[key] : null;
       };
-      const upload = makeButton('그림 올리기');
-      const bold = makeButton('굵게');
-      const strike = makeButton('취소선');
-      const undo = makeButton('실행 취소');
-      const redo = makeButton('다시 실행');
-      const cancel = makeButton('취소', actions);
-      const apply = makeButton('적용', actions);
-      for (const button of [cancel, apply]) {
-        button.style.cssText += ';width:88px;min-width:88px;max-width:88px;height:40px;min-height:40px;max-height:40px;padding:0;flex:0 0 88px;box-sizing:border-box;font-size:14px;font-weight:600;line-height:1;border-color:transparent';
-      }
-      apply.style.background = '#1c1c1c';
-      apply.style.color = '#fff';
       const input = document.createElement('input');
       input.type = 'file';
       input.accept = 'image/jpeg,image/jpg,image/png,image/gif';
       input.multiple = true;
       input.hidden = true;
-      box.appendChild(input);
-      form.appendChild(box);
-      try {
-        composer = new nativeEditor.constructor({
-          element: content,
-          extensions: nativeEditor.options.extensions,
-          content: nativeEditor.getJSON(),
-          editorProps: { attributes: { 'aria-label': '몰름보 피드 본문', class: nativeEditor.view.dom.className } }
-        });
-      } catch (error) {
-        box.remove();
-        form.style.position = oldPosition;
-        alert('몰름보 편집기를 열지 못했어요: ' + error.message);
-        return;
-      }
-      const imageCount = () => {
-        let total = 0;
-        composer.state.doc.descendants(node => { if (node.type.name === 'image') total += 1; });
-        return total;
+      input.setAttribute('data-mollumbo-image-input', 'true');
+      form.appendChild(input);
+      const abort = new window.AbortController();
+      let busy = false;
+      let stopped = false;
+      let range = null;
+      let rawCount = 0;
+      let rawDisabled = false;
+      let lastLabel = null;
+      let pendingSync = false;
+      let wasEditable = true;
+      let submits = [];
+      const countInline = () => {
+        let count = 0;
+        editor.state.doc.descendants(node => { if (node.type.name === 'image') count += 1; });
+        return count;
       };
-      const attachedCount = () => Number(form.querySelector('button[aria-label^="이미지 "]')?.getAttribute('aria-label')?.match(/이미지\s+(\d+)\//)?.[1] ?? 0);
-      const setBusy = value => {
-        busy = value;
-        composer.setEditable(!value);
-        for (const button of [upload, bold, strike, undo, redo, apply]) button.disabled = value;
+      const readNative = button => {
+        const props = nativeProps(button);
+        const label = props?.['aria-label'] ?? button?.getAttribute('aria-label');
+        if (props || label !== lastLabel) {
+          rawCount = Number(label?.match(/이미지\s+(\d+)\//)?.[1] ?? 0);
+          rawDisabled = props ? Boolean(props.disabled) : Boolean(button?.disabled);
+        }
+        return rawCount;
       };
-      function close() {
-        if (closed) return;
-        closed = true;
-        controller.abort();
-        observer.disconnect();
-        window.removeEventListener('keydown', onKey, true);
-        composer.destroy();
-        box.remove();
-        form.style.position = oldPosition;
-      }
-      const onKey = event => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          close();
+      const totalImages = () => {
+        const button = imageButton();
+        return countInline() + (button ? readNative(button) : 0);
+      };
+      const sync = () => {
+        pendingSync = false;
+        if (stopped) return;
+        if (!form.isConnected || editor.isDestroyed) { stop(); return; }
+        const button = imageButton();
+        if (!button) return;
+        const count = readNative(button) + countInline();
+        const label = `이미지 ${count}/10`;
+        lastLabel = label;
+        if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
+        // 원래 사진 버튼의 아이콘과 모양을 유지하고 숫자만 갱신한다.
+        const walker = document.createTreeWalker(button, window.NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const node = walker.currentNode;
+          if (/^\s*\d+\s*\/\s*10\s*$/.test(node.nodeValue)) {
+            if (node.nodeValue !== `${count}/10`) node.nodeValue = `${count}/10`;
+            break;
+          }
+          if (/^\s*\d+\s*$/.test(node.nodeValue)) {
+            if (node.nodeValue !== String(count)) node.nodeValue = String(count);
+            break;
+          }
+        }
+        const disabled = rawDisabled || busy || count >= 10;
+        if (button.disabled !== disabled) button.disabled = disabled;
+        if (busy) button.setAttribute('aria-busy', 'true');
+        else button.removeAttribute('aria-busy');
+        for (const [submit, previous] of submits) {
+          const disabled = busy || (nativeProps(submit)?.disabled ?? previous);
+          if (submit.disabled !== disabled) submit.disabled = disabled;
         }
       };
-      window.addEventListener('keydown', onKey, true);
-      observer.observe(document.body, { childList: true, subtree: true });
-      cancel.addEventListener('click', close);
-      for (const [button, command] of [[bold, 'toggleBold'], [strike, 'toggleStrike'], [undo, 'undo'], [redo, 'redo']]) {
-        button.addEventListener('click', () => {
-          if (!busy) composer.chain().focus()[command]().run();
-        });
-      }
-      let insertion = null;
-      upload.addEventListener('click', () => {
-        if (busy) return;
-        const { from, to } = composer.state.selection;
-        insertion = { from, to };
+      const scheduleSync = () => {
+        if (pendingSync || stopped) return;
+        pendingSync = true;
+        requestAnimationFrame(sync);
+      };
+      const observer = new MutationObserver(scheduleSync);
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'disabled'], characterData: true });
+      editor.on('update', scheduleSync);
+      const setBusy = value => {
+        busy = value;
+        if (value) {
+          wasEditable = editor.isEditable;
+          submits = Array.from(form.querySelectorAll('button[type="submit"]')).map(button => [button, button.disabled]);
+        }
+        editor.setEditable(value ? false : wasEditable, false);
+        modeButton.disabled = value;
+        sync();
+        if (!value) submits = [];
+      };
+      const rememberPosition = event => {
+        if (event.target instanceof window.Element && event.target.closest('button') === imageButton()) {
+          event.preventDefault();
+          range = { from: editor.state.selection.from, to: editor.state.selection.to };
+        }
+      };
+      const chooseImages = event => {
+        if (!(event.target instanceof window.Element) || event.target.closest('button') !== imageButton()) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (busy || totalImages() >= 10 || !editor.isEditable) return;
+        range = { from: editor.state.selection.from, to: editor.state.selection.to };
         input.click();
-      });
+      };
+      const guardSubmit = event => {
+        if (!busy && totalImages() <= 10) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        alert(busy ? '그림을 올리는 중이에요. 잠깐만 기다려 주세요.' : '그림은 본문과 첨부를 합쳐 최대 10장까지 넣을 수 있어요.');
+      };
+      form.addEventListener('mousedown', rememberPosition, true);
+      form.addEventListener('click', chooseImages, true);
+      form.addEventListener('submit', guardSubmit, true);
       const readImage = file => new Promise((resolve, reject) => {
         const reader = new window.FileReader();
         reader.onload = () => resolve(String(reader.result).split(',')[1]);
-        reader.onerror = () => reject(new Error('그림 파일을 읽지 못했어.'));
+        reader.onerror = () => reject(new Error('그림 파일을 읽지 못했어요.'));
         reader.readAsDataURL(file);
       });
       input.addEventListener('change', async () => {
         const files = Array.from(input.files ?? []);
         input.value = '';
-        if (!files.length || closed || busy) return;
+        if (!files.length || busy || stopped) return;
         const types = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/gif']);
         if (files.some(file => !types.has(file.type) || file.size > 5 * 1024 * 1024)) {
-          status.textContent = 'JPG·PNG·GIF 파일을 골라줘. 한 장당 최대 5MB까지 올릴 수 있어.';
+          alert('JPG·PNG·GIF 파일을 골라 주세요. 한 장당 최대 5MB까지 올릴 수 있어요.');
           return;
         }
-        if (imageCount() + attachedCount() + files.length > 10) {
-          status.textContent = '본문과 기존 첨부 그림을 합쳐 최대 10장까지 넣을 수 있어.';
+        if (totalImages() + files.length > 10) {
+          alert('그림은 본문과 첨부를 합쳐 최대 10장까지 넣을 수 있어요.');
           return;
         }
-        const tokenMatch = document.cookie.match(/(?:^|; )access_token=([^;]*)/);
-        if (!tokenMatch) { status.textContent = '로그인이 필요해. 크랙을 새로고침한 뒤 다시 열어줘.'; return; }
-        const token = decodeURIComponent(tokenMatch[1]);
-        const range = insertion ?? { from: composer.state.selection.from, to: composer.state.selection.to };
+        const cookie = document.cookie.match(/(?:^|; )access_token=([^;]*)/);
+        if (!cookie) { alert('로그인이 필요해요. 크랙을 새로고침해 주세요.'); return; }
+        const token = decodeURIComponent(cookie[1]);
+        const insertion = range ?? { from: editor.state.selection.from, to: editor.state.selection.to };
         const uploaded = [];
         let failures = 0;
         setBusy(true);
         try {
-          for (const [index, file] of files.entries()) {
-            if (closed) return;
-            status.textContent = `그림 올리는 중… ${index + 1}/${files.length}`;
+          for (const file of files) {
+            if (stopped) return;
             try {
               const image = await readImage(file);
-              if (closed) return;
+              if (stopped) return;
               const response = await window.fetch('https://crack-api.wrtn.ai/crack-api/common/image-upload', {
-                method: 'POST',
-                headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ image, serviceType: 'feed' }),
-                signal: controller.signal
+                method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ image, serviceType: 'feed' }), signal: abort.signal
               });
               const result = await response.json();
-              if (!response.ok || typeof result.data?.url !== 'string') throw new Error(result.message || '그림 업로드 실패');
+              if (!response.ok || typeof result.data?.url !== 'string') throw new Error('업로드 실패');
               const url = new URL(result.data.url);
-              if (url.protocol !== 'https:') throw new Error('그림 주소를 확인하지 못했어.');
+              if (url.protocol !== 'https:') throw new Error('그림 주소 오류');
               uploaded.push({ type: 'image', attrs: { src: url.href, alt: '' } });
-            } catch (error) {
-              if (closed || controller.signal.aborted) return;
+            } catch {
+              if (stopped || abort.signal.aborted) return;
               failures += 1;
             }
           }
-          if (closed) return;
-          if (uploaded.length) {
-            const inserted = composer.chain().setTextSelection(range).insertContent(uploaded).run();
-            if (!inserted) throw new Error('그림을 본문에 넣지 못했어. 다시 시도해줘.');
-            composer.commands.focus();
+          if (stopped) return;
+          if (totalImages() + uploaded.length > 10) throw new Error('그림은 합쳐서 최대 10장까지 넣을 수 있어요.');
+          if (uploaded.length && !editor.chain().setTextSelection(insertion).insertContent(uploaded).run()) {
+            throw new Error('그림을 본문에 넣지 못했어요. 다시 시도해 주세요.');
           }
-          status.textContent = failures ? `그림 ${uploaded.length}장 삽입 · ${failures}장 업로드 실패. 실패한 파일은 다시 골라줘.` : `선택한 위치에 그림 ${uploaded.length}장을 넣었어.`;
+          if (failures) alert(`그림 ${uploaded.length}장을 넣었어요. ${failures}장은 업로드에 실패했으니 다시 골라 주세요.`);
         } catch (error) {
-          if (!closed) status.textContent = error.message;
+          if (!stopped) alert(error.message);
         } finally {
-          if (!closed) setBusy(false);
+          if (!stopped) { setBusy(false); editor.commands.focus(); }
         }
       });
-      apply.addEventListener('click', () => {
-        if (busy || closed) return;
-        if (imageCount() + attachedCount() > 10) { status.textContent = '그림은 합쳐서 최대 10장까지 넣을 수 있어.'; return; }
-        try {
-          // HTML 재해석 없이 같은 편집기 형식으로 전달해 이미지 위치를 보존한다.
-          if (!nativeEditor.commands.setContent(composer.getJSON(), { emitUpdate: true })) throw new Error('본문을 적용하지 못했어.');
-          close();
-          nativeEditor.commands.focus();
-        } catch (error) { status.textContent = error.message; }
-      });
-      composer.commands.focus();
+      function stop() {
+        if (stopped) return;
+        stopped = true;
+        abort.abort();
+        observer.disconnect();
+        editor.off('update', scheduleSync);
+        form.removeEventListener('mousedown', rememberPosition, true);
+        form.removeEventListener('click', chooseImages, true);
+        form.removeEventListener('submit', guardSubmit, true);
+        input.remove();
+        if (!editor.isDestroyed && busy) editor.setEditable(wasEditable, false);
+        for (const [submit, disabled] of submits) submit.disabled = nativeProps(submit)?.disabled ?? disabled;
+        modeButton.disabled = false;
+        modeButton.setAttribute('aria-pressed', 'false');
+        modeButton.removeAttribute('title');
+        mollumboModes.delete(form);
+        const button = imageButton();
+        if (button) { button.removeAttribute('aria-busy'); button.disabled = nativeProps(button)?.disabled ?? rawDisabled; }
+      }
+      modeButton.setAttribute('aria-pressed', 'true');
+      modeButton.title = '사진을 본문에서 선택한 위치에 넣어요';
+      mollumboModes.set(form, { stop });
+      sync();
+      editor.commands.focus();
     }
 
     function attach(form) {
@@ -1750,6 +1772,7 @@ ${a.slice(0,4e3)}`,1e4),console.error(o);}}function Ze(n){const t=Fe().articleLi
       b.setAttribute(MARK, 'btn');
       b.className = imgBtn.className;
       b.textContent = LABEL;
+      b.style.whiteSpace = 'nowrap';
       b.addEventListener('click', e => { e.preventDefault(); openBox(form); });
       imgBtn.parentElement.appendChild(b);
       }
@@ -1757,12 +1780,16 @@ ${a.slice(0,4e3)}`,1e4),console.error(o);}}function Ze(n){const t=Fe().articleLi
         const mollumboButton = document.createElement('button');
         mollumboButton.type = 'button';
         mollumboButton.className = imgBtn.className;
-        mollumboButton.textContent = '몰름보버전으로 쓰기';
+        mollumboButton.textContent = '몰름보버전';
         mollumboButton.setAttribute('data-mollumbo-feed-button', 'true');
         mollumboButton.style.whiteSpace = 'nowrap';
         mollumboButton.addEventListener('click', event => { event.preventDefault(); openMollumboBox(form); });
         b.after(mollumboButton);
-        imgBtn.parentElement.style.flexWrap = 'wrap';
+        imgBtn.parentElement.style.flexWrap = 'nowrap';
+        for (const button of [b, mollumboButton]) {
+          button.style.flexShrink = '0';
+          button.style.paddingInline = '6px';
+        }
       }
     }
 
