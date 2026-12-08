@@ -41,7 +41,10 @@ function characterCopyPayload(source) {
     }
     const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
     const optionalText = value => typeof value === 'string' && value.trim() ? value : undefined;
-    const castIds = new Map((source.cast ?? []).map(member => [member._id, crypto.randomUUID()]));
+    // 크랙 빌더와 같은 24자리 16진수 형식. UUID는 서버에서 거부한다.
+    const createCastId = () => Math.floor(Date.now() / 1000).toString(16).padStart(8, '0') +
+        Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => byte.toString(16).padStart(2, '0')).join('');
+    const castIds = new Map((source.cast ?? []).map(member => [member._id, createCastId()]));
     const messages = list => (list ?? []).map(message => {
         const speaker = clone(message.speaker);
         if (speaker?.castId) {
@@ -136,7 +139,12 @@ async function copyCharacter(info) {
         window.history.pushState(null, '', window.location.href);
         window.dispatchEvent(new Event('popstate'));
     } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        let message = error instanceof Error ? error.message : String(error);
+        try {
+            const details = JSON.parse(message);
+            if (typeof details.message === 'string') message = details.message;
+            else if (Array.isArray(details.message)) message = details.message.join('\n');
+        } catch { /* 일반 오류 메시지는 그대로 표시한다. */ }
         g().doToastifyAlert(`캐릭터 복사를 완료하지 못했어요.\n${message.slice(0, 2000)}${newId ? '\n내 작품에서 새 복사본 또는 미등록 작품을 확인해 주세요.' : ''}`, 15000);
         console.error('캐릭터 복사 실패', error);
     } finally {
