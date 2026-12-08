@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         몰름보 카피
 // @namespace    https://github.com/milkyway0308
-// @version      5.4.1
+// @version      5.5
 // @author       milkyway0308
-// @description  크랙 스토리 복사, 미디어 변경, 작품 잠금, 채팅 중 프롬프트 수정을 지원합니다.
+// @description  크랙 스토리 복사, 미디어 변경, 작품 잠금, 채팅 중 프롬프트 수정, 구버전 피드 작성을 지원합니다.
 // @updateURL    https://raw.githubusercontent.com/ponyochat/mollumbo-copy/refs/heads/main/stable/mollumbo-copy.user.js
 // @downloadURL  https://raw.githubusercontent.com/ponyochat/mollumbo-copy/refs/heads/main/stable/mollumbo-copy.user.js
 // @match        https://crack.wrtn.ai/*
@@ -13,6 +13,7 @@
 // @grant        GM_addStyle
 // @grant        GM_getResourceURL
 // @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
 // ==/UserScript==
 
 (function () {
@@ -1278,4 +1279,155 @@ ${a.slice(0,4e3)}`,1e4),console.error(o);}}function Ze(n){const t=Fe().articleLi
     } else {
         startPromptEditorFeature();
     }
+})();
+
+// 몰름보 카피 5.5 - 구버전 피드 작성
+(function () {
+  'use strict';
+
+  // 원본: Sveran/crack_old_feed.user.js
+  // https://gist.github.com/Sveran/8add519e82a6d319a4c9d3f809385a3d
+  // GM 권한이 있는 몰름보에서도 페이지의 편집기에 접근하도록 unsafeWindow 사용.
+  function main(window) {
+    const document = window.document;
+    const getComputedStyle = window.getComputedStyle.bind(window);
+    const MutationObserver = window.MutationObserver;
+    const requestAnimationFrame = window.requestAnimationFrame.bind(window);
+    const alert = window.alert.bind(window);
+    if (window.__crackFeedOldMd) return;
+    window.__crackFeedOldMd = 'mollumbo-5.5';
+
+    const MARK = 'data-crack-oldmd';
+    const LABEL = '구버전으로 쓰기';
+
+    const editorOf = form => {
+      const pm = form.querySelector('.ProseMirror');
+      return pm && pm.editor ? pm.editor : null;
+    };
+    const countImages = md => (md.match(/!\[[^\]]*\]\([^)]*\)/g) || []).length;
+
+    function bgOf(el) {
+      for (let e = el; e; e = e.parentElement) {
+        const c = getComputedStyle(e).backgroundColor;
+        if (c && c !== 'transparent' && !/rgba\([^)]*,\s*0\)$/.test(c)) return c;
+      }
+      return '#fff';
+    }
+
+    function openBox(form) {
+      if (form.querySelector('[' + MARK + '="box"]')) return;
+      const ed = editorOf(form);
+      if (!ed || typeof ed.getMarkdown !== 'function' || typeof ed.chain !== 'function') { alert('본문 편집기를 아직 못 찾았어요. 잠깐 뒤에 다시 눌러 주세요.'); return; }
+
+      const imgBtn = form.querySelector('button[aria-label^="이미지 "]');
+      const submitBtn = form.querySelector('button[type="submit"]');
+      const oldPos = form.style.position;
+      if (getComputedStyle(form).position === 'static') form.style.position = 'relative';
+
+      const box = document.createElement('div');
+      box.setAttribute(MARK, 'box');
+      box.style.cssText = 'position:absolute;inset:0;z-index:60;display:flex;flex-direction:column;gap:8px;' +
+        'padding:12px 16px 16px;box-sizing:border-box;pointer-events:auto;' +
+        'background:' + bgOf(form) + ';color:' + getComputedStyle(ed.view.dom).color + ';';
+      box.innerHTML =
+        '<div style="font-size:15px;font-weight:700">구버전으로 쓰기 (마크다운 그대로)</div>' +
+        '<textarea spellcheck="false" style="flex:1;min-height:200px;width:100%;box-sizing:border-box;resize:none;' +
+        'padding:10px 12px;border-radius:8px;border:1px solid rgba(128,128,128,.45);background:transparent;color:inherit;' +
+        'font:13px/1.6 Consolas,\'D2Coding\',ui-monospace,monospace;outline:none"></textarea>' +
+        '<div style="font-size:12px;opacity:.65;line-height:1.5">옛 피드처럼 그대로 쓰면 돼요. 외부 그림 ![](주소) 들어감 · ' +
+        '기울임(*글*)·HTML 은 크랙 편집기에 없는 기능이라 빠져요 · 글자 없이 그림만 있으면 크랙이 게시를 막아요.</div>' +
+        '<div style="display:flex;gap:8px;justify-content:flex-end"></div>';
+
+      const ta = box.querySelector('textarea');
+      const row = box.lastElementChild;
+      const mkBtn = (text, like) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = text;
+        if (like) b.className = like.className;
+        else b.style.cssText = 'padding:6px 14px;border-radius:8px;border:1px solid rgba(128,128,128,.45);background:transparent;color:inherit;cursor:pointer';
+        b.disabled = false;
+        return b;
+      };
+      const cancel = mkBtn('취소', imgBtn);
+      const ok = mkBtn('적용', submitBtn);
+      ok.removeAttribute('aria-busy');
+      row.append(cancel, ok);
+
+      ta.value = ed.getMarkdown();
+      ta.placeholder = '예)\n오늘 올린 짤입니다\n\n![](https://주소/그림.webp)\n\n**굵게** ~~취소선~~\n> 인용';
+
+      // 크랙 창은 Esc 를 누르면 통째로 닫혀서, 이 칸이 열려 있을 땐 Esc 가 이 칸만 닫게 먼저 가로챔
+      const onKey = e => {
+        if (e.key === 'Escape') { e.stopImmediatePropagation(); e.preventDefault(); close(); }
+      };
+      const removalObserver = new MutationObserver(() => {
+        if (!box.isConnected) close();
+      });
+      function close() {
+        removalObserver.disconnect();
+        window.removeEventListener('keydown', onKey, true);
+        box.remove();
+        form.style.position = oldPos;
+      }
+      window.addEventListener('keydown', onKey, true);
+
+      cancel.addEventListener('click', close);
+      ok.addEventListener('click', () => {
+        const md = ta.value;
+        try {
+          // 크랙이 글을 열 때와 같은 방식(contentType markdown)으로 본문을 통째로 바꿈.
+          // update 이벤트가 나가서 게시할 내용(content)도 같이 바뀜
+          const applied = ed.chain().focus().setContent(md, { contentType: 'markdown', emitUpdate: true }).run();
+          if (applied === false) throw new Error('편집기가 본문 적용을 거부했어요.');
+        } catch (err) {
+          alert('적용하지 못했어요: ' + err.message);
+          return;
+        }
+        const want = countImages(md);
+        const got = countImages(ed.getMarkdown());
+        close();
+        if (got < want) alert('그림 ' + want + '개 중 ' + got + '개만 들어갔어요. 주소에 빈칸·괄호가 있는지 봐 주세요.');
+      });
+
+      form.appendChild(box);
+      removalObserver.observe(document.body, { childList: true, subtree: true });
+      ta.focus();
+    }
+
+    function attach(form) {
+      if (form.querySelector('[' + MARK + '="btn"]')) return;
+      const imgBtn = form.querySelector('button[aria-label^="이미지 "]');
+      if (!imgBtn || !imgBtn.parentElement) return;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute(MARK, 'btn');
+      b.className = imgBtn.className;
+      b.textContent = LABEL;
+      b.addEventListener('click', e => { e.preventDefault(); openBox(form); });
+      imgBtn.parentElement.appendChild(b);
+    }
+
+    function scan() {
+      document.querySelectorAll('form').forEach(f => {
+        if (f.querySelector('[role="group"][aria-label="서식"]') && f.querySelector('.ProseMirror')) attach(f);
+      });
+    }
+
+    let queued = false;
+    new MutationObserver(() => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => { queued = false; scan(); });
+    }).observe(document.body, { childList: true, subtree: true });
+    scan();
+  }
+
+  const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+  if (pageWindow.top !== pageWindow.self) return;
+  if (pageWindow.document.readyState === 'loading') {
+    pageWindow.document.addEventListener('DOMContentLoaded', () => main(pageWindow), { once: true });
+  } else {
+    main(pageWindow);
+  }
 })();
