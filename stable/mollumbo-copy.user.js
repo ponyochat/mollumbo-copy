@@ -1440,6 +1440,7 @@ ${a.slice(0,4e3)}`,1e4),console.error(o);}}function Ze(n){const t=Fe().articleLi
     const MARK = 'data-crack-oldmd';
     const LABEL = '구버전';
     const selectedFeedModes = new WeakMap();
+    const legacySessions = new WeakMap();
     if (!document.getElementById('mollumbo-feed-mode-style')) {
       const style = document.createElement('style');
       style.id = 'mollumbo-feed-mode-style';
@@ -1475,6 +1476,7 @@ ${a.slice(0,4e3)}`,1e4),console.error(o);}}function Ze(n){const t=Fe().articleLi
 
       const previousMode = selectedFeedModes.get(form) ?? 'native';
       let destinationMode = previousMode;
+      mollumboModes.get(form)?.stop();
       const imgBtn = form.querySelector('button[aria-label^="이미지 "]');
       const submitBtn = form.querySelector('button[type="submit"]');
       const oldPos = form.style.position;
@@ -1482,12 +1484,11 @@ ${a.slice(0,4e3)}`,1e4),console.error(o);}}function Ze(n){const t=Fe().articleLi
 
       const box = document.createElement('div');
       box.setAttribute(MARK, 'box');
-      box.style.cssText = 'position:absolute;inset:0;z-index:60;display:flex;flex-direction:column;gap:8px;' +
-        'padding:12px 16px 16px;box-sizing:border-box;pointer-events:auto;' +
+      box.style.cssText = 'position:absolute;bottom:0;z-index:60;display:flex;flex-direction:column;gap:8px;' +
+        'padding:0 0 16px;box-sizing:border-box;pointer-events:auto;' +
         'background:' + bgOf(form) + ';color:' + getComputedStyle(ed.view.dom).color + ';';
       box.innerHTML =
-        '<div style="font-size:15px;font-weight:700">구버전으로 쓰기 (마크다운 그대로)</div>' +
-        '<textarea spellcheck="false" style="flex:1;min-height:200px;width:100%;box-sizing:border-box;resize:none;' +
+        '<textarea aria-label="구버전 본문" spellcheck="false" style="flex:1;min-height:0;width:100%;box-sizing:border-box;resize:none;' +
         'padding:10px 12px;border-radius:8px;border:1px solid rgba(128,128,128,.45);background:transparent;color:inherit;' +
         'font:13px/1.6 Consolas,\'D2Coding\',ui-monospace,monospace;outline:none"></textarea>' +
         '<div style="display:flex;gap:8px;justify-content:flex-end"></div>';
@@ -1526,20 +1527,19 @@ ${a.slice(0,4e3)}`,1e4),console.error(o);}}function Ze(n){const t=Fe().articleLi
       ok.removeAttribute('aria-busy');
       row.append(cancel, ok);
 
-      const navigation = document.createElement('div');
-      navigation.setAttribute('data-mollumbo-version-navigation', 'true');
-      navigation.style.cssText = 'display:flex;flex-wrap:nowrap;justify-content:flex-start;gap:8px';
-      for (const [mode, label] of [['native', '신버전'], ['legacy', '구버전'], ['mollumbo', '몰름보버전']]) {
-        const button = mkBtn(label);
-        button.setAttribute('data-mollumbo-mode', mode);
-        button.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;width:88px;min-width:88px;max-width:88px;height:32px;min-height:32px;max-height:32px;flex:0 0 88px;padding:0;box-sizing:border-box;border:1px solid rgba(128,128,128,.25);border-radius:6px;background:rgba(128,128,128,.12);color:inherit;font-size:12px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer';
-        button.addEventListener('click', () => {
-          if (mode === 'legacy') return;
-          applyDraft(mode);
-        });
-        navigation.appendChild(button);
-      }
-      box.firstElementChild.after(navigation);
+      // 작성창의 원래 사진/버전 버튼 줄은 그대로 두고 그 아래만 덮는다.
+      const positionBody = () => {
+        const header = form.querySelector('[data-mollumbo-version-navigation]')?.parentElement ?? imgBtn.parentElement;
+        const formRect = form.getBoundingClientRect();
+        const headerRect = header.getBoundingClientRect();
+        const headerStyle = getComputedStyle(header);
+        box.style.top = Math.max(0, headerRect.bottom - formRect.top + form.scrollTop - form.clientTop) + 'px';
+        box.style.left = Math.max(0, headerRect.left - formRect.left + (parseFloat(headerStyle.paddingLeft) || 0)) + 'px';
+        box.style.right = Math.max(0, formRect.right - headerRect.right + (parseFloat(headerStyle.paddingRight) || 0)) + 'px';
+      };
+      const resizeObserver = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(positionBody) : null;
+      resizeObserver?.observe(form);
+      window.addEventListener('resize', positionBody);
       ta.value = ed.getMarkdown();
       ta.placeholder = '예)\n오늘 올린 짤입니다\n\n![](https://주소/그림.webp)\n\n**굵게** ~~취소선~~\n> 인용';
 
@@ -1552,6 +1552,9 @@ ${a.slice(0,4e3)}`,1e4),console.error(o);}}function Ze(n){const t=Fe().articleLi
       });
       function close() {
         removalObserver.disconnect();
+        resizeObserver?.disconnect();
+        window.removeEventListener('resize', positionBody);
+        legacySessions.delete(form);
         window.removeEventListener('keydown', onKey, true);
         box.remove();
         form.style.position = oldPos;
@@ -1585,6 +1588,8 @@ ${a.slice(0,4e3)}`,1e4),console.error(o);}}function Ze(n){const t=Fe().articleLi
       ok.addEventListener('click', () => applyDraft());
 
       form.appendChild(box);
+      positionBody();
+      legacySessions.set(form, { switchTo: applyDraft });
       showFeedMode(form, 'legacy');
       removalObserver.observe(document.body, { childList: true, subtree: true });
       ta.focus();
@@ -1689,7 +1694,7 @@ ${a.slice(0,4e3)}`,1e4),console.error(o);}}function Ze(n){const t=Fe().articleLi
           submits = Array.from(form.querySelectorAll('button[type="submit"]')).map(button => [button, button.disabled]);
         }
         editor.setEditable(value ? false : wasEditable, false);
-        modeButton.disabled = value;
+        for (const button of form.querySelectorAll('[data-mollumbo-mode]')) button.disabled = value;
         sync();
         if (!value) submits = [];
       };
@@ -1800,40 +1805,46 @@ ${a.slice(0,4e3)}`,1e4),console.error(o);}}function Ze(n){const t=Fe().articleLi
       editor.commands.focus();
     }
 
-    function attach(form) {
+    function selectFeedMode(form, mode) {
+      const legacy = legacySessions.get(form);
+      if (legacy) {
+        if (mode !== 'legacy') legacy.switchTo(mode);
+        return;
+      }
+      if (mode === 'legacy') openBox(form);
+      else if (mode === 'mollumbo') openMollumboBox(form);
+      else {
+        mollumboModes.get(form)?.stop();
+        showFeedMode(form, 'native');
+        editorOf(form)?.commands.focus();
+      }
+    }
 
+    function attach(form) {
       const imgBtn = form.querySelector('button[aria-label^="이미지 "]');
       if (!imgBtn || !imgBtn.parentElement) return;
-      let b = form.querySelector('[' + MARK + '="btn"]');
-      if (!b) {
-      b = document.createElement('button');
-      b.type = 'button';
-      b.setAttribute(MARK, 'btn');
-      b.setAttribute('data-mollumbo-mode', 'legacy');
-      b.className = imgBtn.className;
-      b.textContent = LABEL;
-      b.style.whiteSpace = 'nowrap';
-      b.addEventListener('click', e => { e.preventDefault(); openBox(form); });
-      imgBtn.parentElement.appendChild(b);
-      }
-      if (!form.querySelector('[data-mollumbo-feed-button]')) {
-        const mollumboButton = document.createElement('button');
-        mollumboButton.type = 'button';
-        mollumboButton.className = imgBtn.className;
-        mollumboButton.textContent = '몰름보버전';
-        mollumboButton.setAttribute('data-mollumbo-feed-button', 'true');
-        mollumboButton.setAttribute('data-mollumbo-mode', 'mollumbo');
-        mollumboButton.style.whiteSpace = 'nowrap';
-        mollumboButton.addEventListener('click', event => { event.preventDefault(); openMollumboBox(form); });
-        b.after(mollumboButton);
-        imgBtn.parentElement.style.flexWrap = 'nowrap';
-        for (const button of [b, mollumboButton]) {
-          button.style.flexShrink = '0';
-          button.style.paddingInline = '6px';
-          button.style.width = '76px';
-          button.style.minWidth = '76px';
-          button.style.maxWidth = '76px';
+      if (!form.querySelector('[data-mollumbo-version-navigation]')) {
+        const row = imgBtn.parentElement;
+        const navigation = document.createElement('span');
+        navigation.setAttribute('data-mollumbo-version-navigation', 'true');
+        navigation.style.display = 'contents';
+        for (const [mode, label] of [['native', '신버전'], ['legacy', '구버전'], ['mollumbo', '몰름보버전']]) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = imgBtn.className;
+          button.textContent = label;
+          button.setAttribute('data-mollumbo-mode', mode);
+          if (mode === 'legacy') button.setAttribute(MARK, 'btn');
+          if (mode === 'mollumbo') button.setAttribute('data-mollumbo-feed-button', 'true');
+          button.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;width:64px;min-width:64px;max-width:64px;height:24px;min-height:24px;max-height:24px;flex:0 0 64px;padding:0;font-size:12px;line-height:1;white-space:nowrap';
+          button.addEventListener('mousedown', event => event.preventDefault());
+          button.addEventListener('click', event => { event.preventDefault(); selectFeedMode(form, mode); });
+          navigation.appendChild(button);
         }
+        row.appendChild(navigation);
+        row.style.flexWrap = 'nowrap';
+        row.style.justifyContent = 'flex-start';
+        row.style.gap = '4px';
       }
       showFeedMode(form, selectedFeedModes.get(form) ?? 'native');
     }
